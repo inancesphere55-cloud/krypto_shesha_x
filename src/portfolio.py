@@ -1,158 +1,140 @@
-import pandas as pd
-import numpy as np
 import os
-from indicators import apply_moving_averages, apply_bollinger_bands, apply_rsi, apply_atr
-from filters import apply_macro_trend_filter
-from strategy import generate_signals
-from signals import compile_execution_states
+import pandas as pd
+from datetime import datetime
 
-def process_entire_portfolio(symbols=['BTC/USDT', 'ETH/USDT', 'SOL/USDT']):
-    """
-    Automates the entire execution pipeline across all portfolio assets.
-    Ensures data compliance before passing structures to sub-modules.
-    """
-    print("\n⚡ RUNNING PORTFOLIO ARCHITECTURE GENERATION LAYER...")
+def run_portfolio_engine():
+    print("\n⚡ RUNNING PORTFOLIO ARCHITECTURE GENERATION LAYER...\n")
+
+    # --- CONFIGURATION & HYPERPARAMETERS ---
+    starting_capital = 15000.0
+    capital = starting_capital
+    fee_rate = 0.0004  # 0.04% taker fee
+    allocation_fraction = 0.30  # Allocate 30% of AVAILABLE capital per position
     
+    symbols = ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
+    
+    # Map symbols to their generated execution files
+    file_mapping = {
+        "BTC/USDT": "data/btc_usdt_1h_execution.csv",
+        "ETH/USDT": "data/eth_usdt_1h_execution.csv",
+        "SOL/USDT": "data/sol_usdt_1h_execution.csv"
+    }
+
+    # --- LOAD AND ALIGN DATA CHRONOLOGICALLY ---
+    all_signals = []
+
     for symbol in symbols:
-        slug = symbol.replace('/', '_').lower()
-        print(f"\n⚙️ Processing Matrix: [ {symbol.upper()} ]")
-        
-        # 1. Load raw historical streams
-        raw_path = f"data/{slug}_1h_sample.csv"
-        if not os.path.exists(raw_path):
-            print(f"⚠️ Data missing for {symbol}. Skipping asset.")
+        file_path = file_mapping[symbol]
+        if not os.path.exists(file_path):
+            print(f"⚠️ Warning: Missing execution data for {symbol} at {file_path}. Skipping.")
             continue
-        df = pd.read_csv(raw_path)
-        
-        # 2. Compute Indicators
-        df = apply_moving_averages(df)
-        df = apply_bollinger_bands(df)
-        df = apply_rsi(df)
-        df = apply_atr(df)
-        
-        # Save temporary processed file
-        proc_path = f"data/{slug}_1h_processed.csv"
-        df.to_csv(proc_path, index=False)
-        
-        # 3. Inject Strategy Logic with 0.9% Safeguard
-        df = generate_signals(df, atr_multiplier=3.2, breakeven_trigger=0.009)
-        
-        # --- FIXED INGESTION GUARD FOR FILTER.PY RESAMPLING ---
-        # Explicitly force datetime formatting on the column
-        df['timestamp'] = pd.to_datetime(df['timestamp'])
-        
-        # 4. Process Through 4-Hour Macro Trend Gatekeeper
-        df = apply_macro_trend_filter(df)
-        
-        # Ensure timestamp column and proper sorting are preserved post-filter
-        if 'timestamp' not in df.columns:
-            df.reset_index(inplace=True)
-        df['timestamp'] = pd.to_datetime(df['timestamp'])
-        
-        # Save signal logs safely
-        sig_path = f"data/{slug}_1h_signals.csv"
-        df.to_csv(sig_path, index=False)
-        
-        # 5. Compile Clean Execution Matrices (Deduplicate)
-        df = compile_execution_states(df)
-        
-        # Save final backtest data structure
-        exec_path = f"data/{slug}_1h_execution.csv"
-        df.to_csv(exec_path, index=False)
-        print(f"✅ Full pipeline successfully compiled for {symbol} -> {exec_path}")
-
-def run_portfolio_backtest(symbols=['BTC/USDT', 'ETH/USDT', 'SOL/USDT'], global_capital=15000.0, fee_rate=0.0004):
-    """
-    Simulates a unified multi-asset portfolio backtest using chronological events.
-    """
-    print(f"\n📈 INITIALIZING UNIFIED PORTFOLIO METRICS DASHBOARD...")
-    print(f"💰 Global Account Pool Allocation: ${global_capital:.2f} USDT")
-    
-    asset_data = {}
-    for symbol in symbols:
-        slug = symbol.replace('/', '_').lower()
-        path = f"data/{slug}_1h_execution.csv"
-        if os.path.exists(path):
-            df = pd.read_csv(path)
-            df['timestamp'] = pd.to_datetime(df['timestamp'])
-            asset_data[symbol] = df
             
-    if not asset_data:
-        print("❌ Error: No clean execution arrays found. Pipeline process failed.")
+        print(f"⚙️ Injecting Guarded Engine for Matrix: [ {symbol} ]")
+        df = pd.read_csv(file_path)
+        
+        # Ensure timestamp is parsed properly
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
+        
+        # Filter for rows that actually contain actionable BUY or SELL signals
+        actions_df = df[df['Action'].isin(['BUY', 'SELL'])].copy()
+        actions_df['symbol'] = symbol
+        
+        all_signals.append(actions_df)
+
+    if not all_signals:
+        print("❌ Error: No execution signals found in data/ directory. Run your backtester scripts first.")
         return
 
-    # Consolidate all asset triggers into a chronological timeline
-    master_timeline = []
-    for symbol, df in asset_data.items():
-        for idx, row in df.iterrows():
-            if row['Action'] != 'HOLD':
-                master_timeline.append({
-                    'timestamp': row['timestamp'],
-                    'symbol': symbol,
-                    'action': row['Action'],
-                    'price': row['close']
-                })
-                
-    master_timeline = sorted(master_timeline, key=lambda x: x['timestamp'])
-    
-    capital = global_capital
-    active_positions = {} 
+    # Combine all signals from all assets and sort them strictly by timestamp
+    timeline = pd.concat(all_signals).sort_values(by='timestamp').reset_index(drop=True)
+
+    print(f"\n📈 INITIALIZING UNIFIED PORTFOLIO METRICS DASHBOARD...")
+    print(f"💰 Global Account Pool Allocation: ${capital:.2f} USDT")
+    print(f"🔄 Scanning consolidated timeline ({len(timeline)} execution blocks mapped)...\n")
+
+    # --- TRANSACTION SIMULATION STATE DECK ---
+    active_positions = {}
     trade_count = 0
     winning_trades = 0
-    
-    print(f"🔄 Scanning consolidated timeline ({len(master_timeline)} execution blocks mapped)...")
-    
-    for event in master_timeline:
-        sym = event['symbol']
-        act = event['action']
-        price = event['price']
-        t_stamp = event['timestamp']
-        
-        # Max 30% sizing per position based on rolling capital pool
-        allocation_cap = capital * 0.30 
-        
+    total_pnl_accumulated = 0.0
+
+    # --- CHRONOLOGICAL TIMELINE SIMULATION LOOP ---
+    for _, row in timeline.iterrows():
+        t_stamp = row['timestamp'].strftime("%Y-%m-%d %H:%M:%S")
+        sym = row['symbol']
+        act = row['Action']
+        price = float(row['close'])
+
+        # --- PROCESS BUY SIGNAL ---
         if act == 'BUY' and sym not in active_positions:
-            if capital >= allocation_cap:
+            # Calculate allocation based on dynamic current available capital
+            allocation_cap = capital * allocation_fraction
+            
+            if capital >= allocation_cap and allocation_cap > 10.0: # Minimum trade floor size $10
                 fee = allocation_cap * fee_rate
-                capital -= fee
+                
+                # FIX: Deduct full allocated cash block from available vault balance immediately
+                capital -= allocation_cap
+                
+                # Exact position units acquired after accounting for entry slippage/fees
                 pos_size = (allocation_cap - fee) / price
+                
                 active_positions[sym] = {
                     'size': pos_size,
                     'entry_price': price,
                     'allocated_funds': allocation_cap
                 }
                 trade_count += 1
-                print(f"🟩 [{t_stamp}] PORTFOLIO BUY | {sym} at ${price:.2f} | Balance Available: ${capital:.2f}")
-                
+                print(f"🟩 [{t_stamp}] PORTFOLIO BUY  | {sym:<9} at ${price:<10.2f} | Balance Remaining: ${capital:.2f}")
+
+        # --- PROCESS SELL SIGNAL ---
         elif act == 'SELL' and sym in active_positions:
             pos = active_positions[sym]
+            
+            # Liquidate absolute units at current market value
             gross_return = pos['size'] * price
             fee = gross_return * fee_rate
             final_return = gross_return - fee
             
+            # Net performance metrics math
             pnl = final_return - pos['allocated_funds']
             pnl_pct = ((price - pos['entry_price']) / pos['entry_price']) * 100
             
+            # FIX: Add the complete liquidated value back into the liquid cash pool
             capital += final_return
+            total_pnl_accumulated += pnl
+            
             if pnl > 0:
                 winning_trades += 1
                 
+            print(f"🟥 [{t_stamp}] PORTFOLIO SELL | {sym:<9} at ${price:<10.2f} | P&L: ${pnl:<7.2f} ({pnl_pct:.2f}%) | Total Account Pool: ${capital:.2f}")
+            
+            # Remove from tracking deck
             del active_positions[sym]
-            print(f"🟥 [{t_stamp}] PORTFOLIO SELL | {sym} at ${price:.2f} | P&L: ${pnl:.2f} ({pnl_pct:.2f}%) | Total Account Pool: ${capital:.2f}")
 
-    net_profit = capital - global_capital
-    profit_pct = (net_profit / global_capital) * 100
+    # --- HANDLE UNREALIZED OPEN CONTEXTS FOR FINAL ARCHIVE VALUATIONS ---
+    unrealized_value = 0.0
+    for sym, pos in active_positions.items():
+        # Evaluate current inventory holding at their last indexed closing price
+        last_recorded_price = timeline[timeline['symbol'] == sym]['close'].iloc[-1]
+        unrealized_value += pos['size'] * last_recorded_price
+
+    final_portfolio_value = capital + unrealized_value
+    global_net_pnl = final_portfolio_value - starting_capital
+    global_pnl_pct = (global_net_pnl / starting_capital) * 100
     win_rate = (winning_trades / trade_count * 100) if trade_count > 0 else 0.0
-    
+
+    # --- METRICS COMPILATION AUDIT PRINT ---
     print("\n👑 KRYPTO SHESHA MULTI-ASSET PORTFOLIO FINAL REPORT:")
-    print("-----------------------------------------------------------------")
-    print(f"💵 Total Starting Capital Pool : ${global_capital:.2f} USDT")
-    print(f"💵 Consolidated Ending Value   : ${capital:.2f} USDT")
-    print(f"📊 Global Portfolio Net P&L    : ${net_profit:.2f} USDT ({profit_pct:.2f}%)")
+    print("-" * 65)
+    print(f"💵 Total Starting Capital Pool : ${starting_capital:.2f} USDT")
+    print(f"💵 Cash Remaining in Vault     : ${capital:.2f} USDT")
+    print(f"📦 Open Inventory Value        : ${unrealized_value:.2f} USDT")
+    print(f"📊 Consolidated Ending Value   : ${final_portfolio_value:.2f} USDT")
+    print(f"📈 Global Portfolio Net P&L    : ${global_net_pnl:.2f} USDT ({global_pnl_pct:.2f}%)")
     print(f"🔄 Multi-Asset Allocations     : {trade_count} trades processed")
     print(f"🎯 Aggregated Strategy Win Rate: {win_rate:.2f}% ({winning_trades}/{trade_count} wins)")
-    print("-----------------------------------------------------------------")
+    print("-" * 65)
 
 if __name__ == "__main__":
-    process_entire_portfolio()
-    run_portfolio_backtest()
+    run_portfolio_engine()
